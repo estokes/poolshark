@@ -32,28 +32,24 @@ test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 
 */
 
+const PASSES: usize = if cfg!(miri) { 3 } else { 100 };
+
 ////////// normal pool tests //////////
 
 #[test]
 fn normal_pool_string() {
-    let mut vp0 = None;
-    let mut vp1 = None;
-    for _ in 0..100 {
+    for _ in 0..PASSES {
         let pool: Pool<String> = Pool::new(1024, 1024);
         let mut v0 = pool.take();
         let mut v1 = pool.take();
         v0.reserve(100);
         v1.reserve(100);
-        check_ptr(&mut vp0, &v0);
-        check_ptr(&mut vp1, &v1);
         let (v0c, v1c) = (v0.capacity(), v1.capacity());
-        for _ in 0..100 {
+        for _ in 0..PASSES {
             drop(v0);
             drop(v1);
             v0 = pool.take();
             v1 = pool.take();
-            check_ptr(&mut vp0, &v0);
-            check_ptr(&mut vp1, &v1);
             assert_eq!(v0.capacity(), v0c);
             assert_eq!(v1.capacity(), v1c);
             assert_eq!(v0.len(), 0);
@@ -65,7 +61,7 @@ fn normal_pool_string() {
             assert_eq!(pool.try_take(), None);
         }
         // vectors larger than 1024 will not be saved in the pool
-        for _ in 0..100 {
+        for _ in 0..PASSES {
             assert_eq!(pool.try_take(), None);
             let mut v2 = pool.take();
             assert_eq!(v2.capacity(), 0);
@@ -86,24 +82,18 @@ fn normal_pool_string() {
 
 macro_rules! mk_normal_pool_veclike {
     ($vec:ident, $push:ident) => {{
-        let mut vp0 = None;
-        let mut vp1 = None;
-        for _ in 0..100 {
+        for _ in 0..PASSES {
             let pool: Pool<$vec<usize>> = Pool::new(1024, 1024);
             let mut v0 = pool.take();
             let mut v1 = pool.take();
             v0.reserve(100);
             v1.reserve(100);
-            check_ptr(&mut vp0, &v0);
-            check_ptr(&mut vp1, &v1);
             let (v0c, v1c) = (v0.capacity(), v1.capacity());
-            for _ in 0..100 {
+            for _ in 0..PASSES {
                 drop(v0);
                 drop(v1);
                 v0 = pool.take();
                 v1 = pool.take();
-                check_ptr(&mut vp0, &v0);
-                check_ptr(&mut vp1, &v1);
                 assert_eq!(v0.capacity(), v0c);
                 assert_eq!(v1.capacity(), v1c);
                 assert_eq!(v0.len(), 0);
@@ -115,7 +105,7 @@ macro_rules! mk_normal_pool_veclike {
                 assert_eq!(pool.try_take(), None);
             }
             // vectors larger than 1024 will not be saved in the pool
-            for _ in 0..100 {
+            for _ in 0..PASSES {
                 assert_eq!(pool.try_take(), None);
                 let mut v2 = pool.take();
                 assert_eq!(v2.capacity(), 0);
@@ -145,52 +135,20 @@ fn normal_pool_vecdeque() {
     mk_normal_pool_veclike!(VecDeque, push_back)
 }
 
-// CR claude for claude: [test-gap/medium] `check_ptr` is given the handle, a
-// local of the test, so it compares that local's stack address and says
-// nothing about what the pool handed back. Natively the local keeps one slot
-// and the assertion cannot fail. Under Miri the address differs between
-// passes of the loop, so every `local_pool_*` test fails here and Miri never
-// reaches the unsafe code these tests cover. In `mk_local_pool_hashmap` and
-// `mk_local_pool_hashset` it is the only assertion about pooling: those
-// tests pass if the pool hands back a new map every time. Evidence:
-// `cargo +nightly miri test --lib -- local_pool` fails 11 of 11 at this
-// assertion after (loc-id-01), and the three I ran on 0.2.11 as published
-// (`local_pool_vec`, `local_pool_vecdeque`, `local_pool_hashmap`) fail the
-// same way; with the assertion off all 11 pass under Stacked Borrows and
-// Tree Borrows. Fix: remove `check_ptr`, and in the two local hash macros
-// assert the capacity is kept across drop and take, as
-// `mk_local_pool_veclike` does. The loops then take Miri about an hour per
-// aliasing model; fewer passes under `cfg(miri)` would make that run
-// routine. `normal_pool_*` use it too and were not run under Miri.
-// (check-ptr-01)
-fn check_ptr<T>(orig: &mut Option<usize>, hm: &T) {
-    let p = hm as *const T as usize;
-    match orig {
-        Some(orig) => assert_eq!(p, *orig),
-        None => *orig = Some(p),
-    }
-}
-
 macro_rules! mk_normal_pool_hashmap {
     ($hash:ident) => {{
-        let mut hmp0 = None;
-        let mut hmp1 = None;
-        for _ in 0..100 {
+        for _ in 0..PASSES {
             let pool: Pool<$hash<usize, usize>> = Pool::new(1024, 1024);
             let mut v0 = pool.take();
             let mut v1 = pool.take();
-            check_ptr(&mut hmp0, &*v0);
-            check_ptr(&mut hmp1, &*v1);
             v0.reserve(100);
             v1.reserve(100);
             let (v0c, v1c) = (v0.capacity(), v1.capacity());
-            for i in 0..100 {
+            for i in 0..PASSES {
                 drop(v0);
                 drop(v1);
                 v0 = pool.take();
                 v1 = pool.take();
-                check_ptr(&mut hmp0, &*v0);
-                check_ptr(&mut hmp1, &*v1);
                 assert_eq!(v0.capacity(), v0c);
                 assert_eq!(v1.capacity(), v1c);
                 assert_eq!(v0.len(), 0);
@@ -230,24 +188,18 @@ fn normal_pool_indexmap() {
 
 macro_rules! mk_normal_pool_hashset {
     ($hash:ident) => {{
-        let mut hmp0 = None;
-        let mut hmp1 = None;
-        for _ in 0..100 {
+        for _ in 0..PASSES {
             let pool: Pool<$hash<usize>> = Pool::new(1024, 1024);
             let mut v0 = pool.take();
             let mut v1 = pool.take();
-            check_ptr(&mut hmp0, &*v0);
-            check_ptr(&mut hmp1, &*v1);
             v0.reserve(100);
             v1.reserve(100);
             let (v0c, v1c) = (v0.capacity(), v1.capacity());
-            for i in 0..100 {
+            for i in 0..PASSES {
                 drop(v0);
                 drop(v1);
                 v0 = pool.take();
                 v1 = pool.take();
-                check_ptr(&mut hmp0, &*v0);
-                check_ptr(&mut hmp1, &*v1);
                 assert_eq!(v0.capacity(), v0c);
                 assert_eq!(v1.capacity(), v1c);
                 assert_eq!(v0.len(), 0);
@@ -289,24 +241,17 @@ fn normal_pool_indexset() {
 
 #[test]
 fn local_pool_string() {
-    let mut vp0 = None;
-    let mut vp1 = None;
-    for _ in 0..100 {
-        let pool: Pool<String> = Pool::new(1024, 1024);
+    for _ in 0..PASSES {
         let mut v0 = LPooled::<String>::take();
         let mut v1 = LPooled::<String>::take();
         v0.reserve(100);
         v1.reserve(100);
-        check_ptr(&mut vp0, &v0);
-        check_ptr(&mut vp1, &v1);
         let (v0c, v1c) = (v0.capacity(), v1.capacity());
-        for _ in 0..100 {
+        for _ in 0..PASSES {
             drop(v0);
             drop(v1);
             v0 = LPooled::take();
             v1 = LPooled::take();
-            check_ptr(&mut vp0, &v0);
-            check_ptr(&mut vp1, &v1);
             assert_eq!(v0.capacity(), v0c);
             assert_eq!(v1.capacity(), v1c);
             assert_eq!(v0.len(), 0);
@@ -315,12 +260,10 @@ fn local_pool_string() {
                 v0.push('c');
                 v1.push('c');
             }
-            assert_eq!(pool.try_take(), None);
         }
         // vectors larger than 1024 will not be saved in the pool
-        for _ in 0..100 {
-            assert_eq!(pool.try_take(), None);
-            let mut v2 = pool.take();
+        for _ in 0..PASSES {
+            let mut v2 = LPooled::<String>::take();
             assert_eq!(v2.capacity(), 0);
             v2.reserve(1025);
             for _ in 0..1025 {
@@ -336,13 +279,10 @@ fn local_pool_string() {
 
 macro_rules! mk_local_pool_veclike {
     ($vec:ident, $alt:ident, $push:ident) => {{
-        let mut vp0 = None;
-        let mut vp1 = None;
-        let mut vp2 = None;
-        for _ in 0..100 {
+        for _ in 0..PASSES {
             let mut v0 = LPooled::<$vec<i32>>::take();
             let mut v1 = LPooled::<$vec<usize>>::take();
-            let v2 = LPooled::<$alt<usize>>::take();
+            let mut v2 = LPooled::<$alt<usize>>::take();
             let d0 = <$vec<i32> as IsoPoolable>::DISCRIMINANT;
             let d1 = <$vec<usize> as IsoPoolable>::DISCRIMINANT;
             let d2 = <$alt<usize> as IsoPoolable>::DISCRIMINANT;
@@ -351,25 +291,26 @@ macro_rules! mk_local_pool_veclike {
             assert!(d1 != d2);
             v0.reserve(100);
             v1.reserve(100);
-            check_ptr(&mut vp0, &v0);
-            check_ptr(&mut vp1, &v1);
-            check_ptr(&mut vp2, &v2);
-            let (v0c, v1c) = (v0.capacity(), v1.capacity());
-            for _ in 0..100 {
+            v2.reserve(100);
+            let (v0c, v1c, v2c) = (v0.capacity(), v1.capacity(), v2.capacity());
+            for _ in 0..PASSES {
                 drop(v0);
                 drop(v1);
+                drop(v2);
                 v0 = LPooled::<$vec<i32>>::take();
                 v1 = LPooled::<$vec<usize>>::take();
-                check_ptr(&mut vp0, &v0);
-                check_ptr(&mut vp1, &v1);
+                v2 = LPooled::<$alt<usize>>::take();
                 assert_eq!(v0.capacity(), v0c);
                 assert_eq!(v1.capacity(), v1c);
+                assert_eq!(v2.capacity(), v2c);
                 assert_eq!(v0.len(), 0);
                 assert_eq!(v1.len(), 0);
+                assert_eq!(v2.len(), 0);
                 for i in 0..100 {
                     v0.$push(i);
                     v1.$push(i as usize);
                 }
+                v2.extend(0..100);
             }
         }
     }};
@@ -385,30 +326,75 @@ fn local_pool_vecdeque() {
     mk_local_pool_veclike!(VecDeque, Vec, push_back)
 }
 
+// XCR claude for claude: [test-gap/medium] `check_ptr` is given the handle, a
+// local of the test, so it compares that local's stack address and says
+// nothing about what the pool handed back. Natively the local keeps one slot
+// and the assertion cannot fail. Under Miri the address differs between
+// passes of the loop, so every `local_pool_*` test fails here and Miri never
+// reaches the unsafe code these tests cover. In `mk_local_pool_hashmap` and
+// `mk_local_pool_hashset` it is the only assertion about pooling: those
+// tests pass if the pool hands back a new map every time. Evidence:
+// `cargo +nightly miri test --lib -- local_pool` fails 11 of 11 at this
+// assertion after (loc-id-01), and the three I ran on 0.2.11 as published
+// (`local_pool_vec`, `local_pool_vecdeque`, `local_pool_hashmap`) fail the
+// same way; with the assertion off all 11 pass under Stacked Borrows and
+// Tree Borrows. Fix: remove `check_ptr`, and in the two local hash macros
+// assert the capacity is kept across drop and take, as
+// `mk_local_pool_veclike` does. The loops then take Miri about an hour per
+// aliasing model; fewer passes under `cfg(miri)` would make that run
+// routine. `normal_pool_*` use it too and were not run under Miri.
+// (check-ptr-01)
+// 2026-12-03 claude: Eric (2026-12-03): "please fix the test gap". check_ptr is
+// gone. mk_local_pool_hashmap and mk_local_pool_hashset now reserve, drop,
+// take, and assert the capacity is kept and the container is empty, as the vec
+// macro does; the third container of mk_local_pool_veclike, which only
+// check_ptr had touched, gets the same. local_pool_string took its oversized
+// strings from a global pool it never fed, so nothing tested the local pool's
+// size limit; it takes them from the local pool now. PASSES is 3 under Miri and
+// 100 otherwise. What catches a regression: with local::insert_raw_inner
+// changed to pool nothing, the 8 local hash tests passed before and all 11
+// local_pool_* tests fail now; with its max_capacity test removed all 11 passed
+// before and local_pool_string fails now. Under Miri the whole suite (26 unit
+// tests, tests/other_crate.rs, 12 doc tests) passes in under a minute for each
+// of Stacked Borrows and Tree Borrows; that is the first run of normal_pool_*,
+// tarc_pool and arc_pool there. Valgrind on the unit tests: 0 errors, the leak
+// summary unchanged, 247 s where it was 219 s.
 macro_rules! mk_local_pool_hashmap {
     ($hash:ident, $alt:ident) => {{
-        let mut hmp0 = None;
-        let mut hmp1 = None;
-        let mut hmp2 = None;
         let d0 = <$hash<i32, i32> as IsoPoolable>::DISCRIMINANT;
         let d1 = <$hash<usize, usize> as IsoPoolable>::DISCRIMINANT;
         let d2 = <$alt<usize, usize> as IsoPoolable>::DISCRIMINANT;
         assert!(d0 != d1);
         assert!(d0 != d2);
         assert!(d1 != d2);
-        for _ in 0..1000 {
+        for _ in 0..PASSES {
             let mut hm0 = LPooled::<$hash<i32, i32>>::take();
             let mut hm1 = LPooled::<$hash<usize, usize>>::take();
             let mut hm2 = LPooled::<$alt<usize, usize>>::take();
-            check_ptr(&mut hmp0, &hm0);
-            check_ptr(&mut hmp1, &hm1);
-            check_ptr(&mut hmp2, &hm2);
-            hm0.insert(42, 0);
-            hm0.insert(0, 42);
-            hm1.insert(0, 42);
-            hm1.insert(42, 0);
-            hm2.insert(0, 0);
-            hm2.insert(1, 1);
+            hm0.reserve(100);
+            hm1.reserve(100);
+            hm2.reserve(100);
+            let (hm0c, hm1c, hm2c) = (hm0.capacity(), hm1.capacity(), hm2.capacity());
+            for _ in 0..PASSES {
+                drop(hm0);
+                drop(hm1);
+                drop(hm2);
+                hm0 = LPooled::take();
+                hm1 = LPooled::take();
+                hm2 = LPooled::take();
+                assert_eq!(hm0.capacity(), hm0c);
+                assert_eq!(hm1.capacity(), hm1c);
+                assert_eq!(hm2.capacity(), hm2c);
+                assert_eq!(hm0.len(), 0);
+                assert_eq!(hm1.len(), 0);
+                assert_eq!(hm2.len(), 0);
+                hm0.insert(42, 0);
+                hm0.insert(0, 42);
+                hm1.insert(0, 42);
+                hm1.insert(42, 0);
+                hm2.insert(0, 0);
+                hm2.insert(1, 1);
+            }
         }
     }};
 }
@@ -435,30 +421,40 @@ fn local_pool_indexmap() {
 
 macro_rules! mk_local_pool_hashset {
     ($hash:ident, $alt:ident) => {{
-        let mut hmp0 = None;
-        let mut hmp1 = None;
-        let mut hmp2 = None;
         let d0 = <$hash<i32> as IsoPoolable>::DISCRIMINANT;
         let d1 = <$hash<usize> as IsoPoolable>::DISCRIMINANT;
         let d2 = <$alt<usize> as IsoPoolable>::DISCRIMINANT;
-        dbg!(d1);
-        dbg!(d2);
         assert!(d0 != d1);
         assert!(d0 != d2);
         assert!(d1 != d2);
-        for _ in 0..1000 {
+        for _ in 0..PASSES {
             let mut hm0 = LPooled::<$hash<i32>>::take();
             let mut hm1 = LPooled::<$hash<usize>>::take();
             let mut hm2 = LPooled::<$alt<usize>>::take();
-            check_ptr(&mut hmp0, &hm0);
-            check_ptr(&mut hmp1, &hm1);
-            check_ptr(&mut hmp2, &hm2);
-            hm0.insert(42);
-            hm0.insert(0);
-            hm1.insert(0);
-            hm1.insert(42);
-            hm2.insert(0);
-            hm2.insert(1);
+            hm0.reserve(100);
+            hm1.reserve(100);
+            hm2.reserve(100);
+            let (hm0c, hm1c, hm2c) = (hm0.capacity(), hm1.capacity(), hm2.capacity());
+            for _ in 0..PASSES {
+                drop(hm0);
+                drop(hm1);
+                drop(hm2);
+                hm0 = LPooled::take();
+                hm1 = LPooled::take();
+                hm2 = LPooled::take();
+                assert_eq!(hm0.capacity(), hm0c);
+                assert_eq!(hm1.capacity(), hm1c);
+                assert_eq!(hm2.capacity(), hm2c);
+                assert_eq!(hm0.len(), 0);
+                assert_eq!(hm1.len(), 0);
+                assert_eq!(hm2.len(), 0);
+                hm0.insert(42);
+                hm0.insert(0);
+                hm1.insert(0);
+                hm1.insert(42);
+                hm2.insert(0);
+                hm2.insert(1);
+            }
         }
     }};
 }
@@ -485,13 +481,13 @@ fn local_pool_indexset() {
 
 #[test]
 fn tarc_pool() {
-    for _ in 0..100 {
+    for _ in 0..PASSES {
         let pool: RawPool<TArc<String>> = RawPool::new(1024, 1);
         let mut v0 = TArc::new(&pool, "0".to_string());
         let mut v1 = TArc::new(&pool, "0".to_string());
         let v0a = v0.as_ptr().addr();
         let v1a = v1.as_ptr().addr();
-        for i in 0..100 {
+        for i in 0..PASSES {
             drop(v0);
             drop(v1);
             v0 = TArc::new(&pool, i.to_string());
@@ -515,13 +511,13 @@ fn tarc_pool() {
 
 #[test]
 fn arc_pool() {
-    for _ in 0..100 {
+    for _ in 0..PASSES {
         let pool: RawPool<Arc<String>> = RawPool::new(1024, 1);
         let mut v0 = Arc::new(&pool, "0".to_string());
         let mut v1 = Arc::new(&pool, "0".to_string());
         let v0a = v0.as_ptr().addr();
         let v1a = v1.as_ptr().addr();
-        for i in 0..100 {
+        for i in 0..PASSES {
             drop(v0);
             drop(v1);
             v0 = Arc::new(&pool, i.to_string());
