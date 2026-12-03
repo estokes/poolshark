@@ -120,12 +120,7 @@ where
                             .map(|(s, c)| (*s, *c))
                             .unwrap_or(DEFAULT_SIZES)
                     });
-                    let b = Box::new(Pool::<T>::new(size, cap));
-                    let t = Box::into_raw(b) as *mut ();
-                    let drop = Some(Box::new(|t: *mut ()| unsafe {
-                        drop(Box::from_raw(t as *mut Pool<T>))
-                    }) as Box<dyn FnOnce(*mut ())>);
-                    Opaque { t, drop }
+                    Opaque::new(Box::new(Pool::<T>::new(size, cap)))
                 });
                 (f.take().unwrap())(unsafe { Some(&mut *(pool.t as *mut Pool<T>)) })
             }

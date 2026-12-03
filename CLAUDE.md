@@ -41,17 +41,6 @@ cargo run --example local
 cargo run --example global
 ```
 
-### Working with the Derive Crate
-The `poolshark_derive` subdirectory contains a proc macro for generating unique location IDs:
-
-```bash
-# Build just the derive crate
-cargo build -p poolshark_derive
-
-# Test the derive crate
-cargo test -p poolshark_derive
-```
-
 ### Documentation
 ```bash
 # Build and open documentation
@@ -86,13 +75,12 @@ cargo publish
 
 ### Discriminant System
 
-`Discriminant` (`src/lib.rs:148-241`) enables safe local pooling by encoding in 8 bytes:
-- Container type location ID (via `location_id!()` macro)
+`Discriminant` (`src/lib.rs`) enables safe local pooling by encoding in two words:
+- Container type location ID (via `location_id!()` macro), one word
 - Layouts of up to 2 type parameters
 - Optional const SIZE parameter
 
 Constraints:
-- Max 0xFFFF `IsoPoolable` implementations per project
 - Type parameters: size ≤ 0x0FFF bytes, alignment ≤ 0xF
 - Const SIZE < 0xFFFF
 
@@ -100,12 +88,12 @@ If constraints are violated, constructors return `None` and pooling is disabled 
 
 ### Location ID Generation
 
-The `location_id!()` proc macro (`poolshark_derive/src/lib.rs`) generates globally unique IDs per source code position by:
-1. Extracting call site location (crate, file, line, column)
-2. Storing allocations in `<OUT_DIR>/.poolshark_loc_ids`
-3. Maintaining a persistent BTreeMap across compilations
+The `location_id!()` macro (`src/lib.rs`) generates a globally unique ID per source code position:
+1. Each invocation declares a static
+2. The ID is that static's address, which no other static shares
+3. Every instantiation of a generic impl that invokes it shares the one ID
 
-This enables safe cross-crate type discrimination without TypeId (which doesn't support references).
+Nothing is shared between the builds of two crates. This enables safe cross-crate type discrimination without TypeId (which doesn't support references).
 
 ### Local Pools (`src/local/mod.rs`)
 

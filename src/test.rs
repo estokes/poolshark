@@ -526,8 +526,38 @@ fn arc_pool() {
 }
 
 #[test]
+fn a_location_is_one_id_whatever_the_parameters() {
+    trait Site {
+        const ID: LocationId;
+    }
+    struct A<T>(T);
+    struct B<T>(T);
+    impl<T> Site for A<T> {
+        const ID: LocationId = location_id!();
+    }
+    impl<T> Site for B<T> {
+        const ID: LocationId = location_id!();
+    }
+    assert_eq!(A::<u8>::ID, A::<[u64; 4]>::ID);
+    assert_eq!(B::<u8>::ID, B::<String>::ID);
+    assert_ne!(A::<u8>::ID, B::<u8>::ID);
+    assert_ne!(
+        <Vec<u64> as IsoPoolable>::DISCRIMINANT,
+        <VecDeque<u64> as IsoPoolable>::DISCRIMINANT
+    );
+    assert_ne!(
+        <Vec<u64> as IsoPoolable>::DISCRIMINANT,
+        <Vec<u32> as IsoPoolable>::DISCRIMINANT
+    );
+    assert_eq!(
+        <Vec<u64> as IsoPoolable>::DISCRIMINANT,
+        <Vec<i64> as IsoPoolable>::DISCRIMINANT
+    );
+}
+
+#[test]
 fn a_zero_sized_parameter_takes_its_slot() {
-    let id = LocationId(1);
+    let id = location_id!();
     assert_ne!(Discriminant::new_p1::<()>(id), Discriminant::new(id));
     assert_ne!(Discriminant::new_p2::<(), u64>(id), Discriminant::new_p2::<u64, ()>(id));
     assert_ne!(

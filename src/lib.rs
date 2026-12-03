@@ -91,12 +91,97 @@
 //! }
 //! ```
 use global::WeakPool;
-pub use poolshark_derive::location_id;
 use std::{
     alloc::Layout,
+    fmt,
     hash::{Hash, Hasher},
-    mem,
+    ptr,
 };
+
+/// Make the [LocationId] of the place in the source where it is invoked
+///
+/// Two invocations never make the same id, whether they are in one crate or
+/// in two. One invocation makes one id: every instantiation of a generic
+/// impl that invokes it shares that id.
+///
+/// ### How?
+///
+/// Each invocation declares a static, and the id is that static's address.
+/// No two statics share an address, so the crates of a build have nothing to
+/// agree on.
+// XCR claude for claude: [bug/high] `location_id!()` is unique within one crate and
+// not across the crates of a build, so two crates' pooled types can share a pool.
+// The ids are counted in `.poolshark_loc_ids` in the compiler's `--out-dir`, on
+// the assumption above that every crate of a build has the same one. Under cargo
+// 1.100 each crate has its own (`<target>/debug/build/<package>/<hash>/out`, and
+// there is no `deps` directory), so each crate counts from 1: poolshark's nine
+// impls in `pooled.rs` are 1 to 9 and immutable-chunkmap's two are 1 and 2. A
+// crate whose first `location_id!()` sits in `Discriminant::new_p3::<K, V, R>`
+// then has the discriminant of `HashMap<K, V, R>`, and `local::with_pool` casts
+// the one `Pool<HashMap<..>>` to a pool of the other type. Repro, a crate holding
+// only that impl for `struct Mine<K, V, R>(Vec<(K, V)>, PhantomData<R>)`, built
+// clean against poolshark 0.2.11: `Mine<u64, u64, RandomState>` and
+// `HashMap<u64, u64, RandomState>` print one discriminant (`LocationId(1)`,
+// `[ULayout(68), ULayout(68), ULayout(132)]`) at 24 and 48 bytes; after an
+// `LPooled<HashMap>` with one entry is dropped, `LPooled::<Mine>::take()` returns
+// a `Mine` of "len 3, capacity 94696013671712" and a push to it is a segfault.
+// Nothing under ~/proj collides today: only poolshark and immutable-chunkmap
+// allocate ids, and chunkmap's discriminants end in a size slot (0x8000 | SIZE),
+// which no type slot equals. The file brings two more things. An id depends on
+// what the out dir already holds: the same source gave `Mine` id 2 after an edit
+// had moved the impl, and id 1 from clean. And the key has no crate version, so
+// by the code two versions of one crate in a build get the same ids whether the
+// file is shared or not; I did not run that, nor a cargo that has the shared
+// `deps` directory, nor a build split across boxes. A fix that needs no file:
+// the id is the address of a static, `{ static L: u8 = 0; LocationId(&L) }`. A
+// static in the const of a generic impl is one static per source position and
+// the linker keeps them apart: a scratch crate prints one address for `A<u8>`
+// and `A<u64>` and others for `B<u8>` and for another crate's type, in debug and
+// under fat LTO. It widens `Discriminant` past the u64 that `nohash` takes and
+// changes the public `LocationId(pub u16)`. (loc-id-01)
+// 2026-12-02 claude: Eric (2026-12-02): "Your proposed poolshark fix is going to
+// kill performance." Measured: one binary linking copies of this crate, a loop of
+// take, one push and drop of an `LPooled<Vec<u64>>` (the shape of
+// `vec/local_pooled/1` in benches/pooling.rs), 100M iterations, 5 runs each on
+// one P-core with nothing else running. Per take and drop: as it is, 181.05
+// instructions and 14.5 ns, and a second identical copy 14.4 ns; the address as
+// the id and so part of the key, 197.07 instructions and 14.65 ns; the key left
+// as it is, with the address kept in the table entry of the pool and compared on
+// every lookup, 186.06 instructions and 14.3 to 14.7 ns. With four pooled types
+// alive at once: 155.77 instructions and 8.47 ns as it is, 166.27 and 8.41 with
+// the address in the key, 160.77 and 8.67 to 8.86 with the compare. So the
+// address in the key is 7 to 9% more instructions and under 2% of the time here,
+// and the compare is 3% more instructions and between 2% less and 5% more time,
+// which is as finely as this benchmark ranks them. Not measured: a real program,
+// or a table that holds many pools.
+// 2026-12-02 claude: Eric ruled (2026-12-02), on seeing the counts above: the
+// compare is "way worse, because you think you're getting pooling when you
+// actually aren't. If the first proposal is only 11 extra instructions I guess we
+// should do it." Done as the first proposal, and cheaper than the prototype
+// measured above: `location_id!` is now a `macro_rules!` here that declares the
+// static, `LocationId` holds its address, and poolshark_derive is gone. The table
+// is still `nohash`: the layouts fold to a constant where a pool is looked up and
+// the hash is that constant xor the address, with no multiply at run time. The
+// entry stays 32 bytes (a 16 byte key, and `Opaque` drops its pool through a fn
+// pointer where it had a boxed closure). Same loop as above, instructions per
+// take and drop: one type 181.25 before and 185.25 now; four types 155.84 before
+// and 155.35 now.
+// 2026-12-02 claude: `tests/other_crate.rs` is a crate of its own whose first
+// `location_id!()` is in an impl with `new_p3::<K, V, R>`: it asserts that its
+// discriminant differs from that of `HashMap<K, V, R>`, then drops a pooled map
+// and takes one of its own type. Against the code before this change, in a clean
+// target dir, it fails with both discriminants printing as `LocationId(1)`,
+// `[ULayout(68), ULayout(68), ULayout(132)]`.
+// `a_location_is_one_id_whatever_the_parameters` in src/test.rs covers one id per
+// invocation and one for every instantiation.
+#[macro_export]
+macro_rules! location_id {
+    () => {{
+        static SITE: u8 = 0;
+        // SAFETY: SITE is declared by this invocation and backs no other id
+        unsafe { $crate::LocationId::new(&SITE) }
+    }};
+}
 
 pub mod global;
 pub mod local;
@@ -104,9 +189,34 @@ pub mod pooled;
 
 /// A globally unique id for a source code position
 ///
-/// use poolshark_derive::location_id!() macro to generate one
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct LocationId(pub u16);
+/// Use the [location_id] macro to make one.
+#[derive(Clone, Copy)]
+pub struct LocationId(&'static u8);
+
+impl LocationId {
+    /// # Safety
+    ///
+    /// `site` must be a static that backs no other `LocationId`.
+    /// [location_id] declares one for each id it makes.
+    #[doc(hidden)]
+    pub const unsafe fn new(site: &'static u8) -> Self {
+        Self(site)
+    }
+}
+
+impl PartialEq for LocationId {
+    fn eq(&self, other: &Self) -> bool {
+        ptr::eq(self.0, other.0)
+    }
+}
+
+impl Eq for LocationId {}
+
+impl fmt::Debug for LocationId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "LocationId({:p})", self.0)
+    }
+}
 
 #[cfg(test)]
 mod test;
@@ -117,31 +227,17 @@ mod test;
 // layout: 1 bit flag, 12 bit size, 3 bit align
 //
 // aligns
-// 0x0 -> 1
-// 0x1 -> 2
-// 0x2 -> 4
-// 0x3 -> 8
-// 0x4 -> 16
+// 0x1 -> 1
+// 0x2 -> 2
+// 0x3 -> 4
+// 0x4 -> 8
+// 0x5 -> 16
 //
 // size: 1 bit flag, 15 bit size
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy)]
 struct ULayout(u16);
 
-impl Default for ULayout {
-    fn default() -> Self {
-        Self(0)
-    }
-}
-
 impl ULayout {
-    const fn empty() -> Self {
-        Self(0)
-    }
-
-    const fn is_empty(&self) -> bool {
-        self.0 == 0
-    }
-
     const fn new_layout<T>() -> Option<Self> {
         let l = Layout::new::<T>();
         let size = l.size();
@@ -182,13 +278,12 @@ macro_rules! add_param {
 /// Type describing the layout, alignment, and type of a container
 ///
 /// `Discriminant` is central to the safety and performance of local pooling. It
-/// describes 2 things in just 8 bytes.
+/// describes 2 things in two words.
 ///
 /// - The unique location in the source code of the implementation of
-/// [IsoPoolable]. This is accomplished by a proc macro that generates a global
-/// table of unique location ids for cross crate source code locations. This
-/// unique id ensures that different container types can't be mixed in the same
-/// pool.
+/// [IsoPoolable]. This is a [LocationId], the address of a static that
+/// [location_id] declares where it is invoked. This unique id ensures that
+/// different container types can't be mixed in the same pool.
 ///
 /// - The layout and alignment of all the type parameters of the
 /// container. Discriminant has 3 slots that can be filled with either
@@ -197,11 +292,7 @@ macro_rules! add_param {
 /// can't implement [IsoPoolable]. If you try you will likely cause
 /// undefined behavior.
 ///
-/// In order to squeeze all this information into just 8 bytes there are some
-/// limitations.
-///
-/// - You can't have more than 0xFFFF implementations of [IsoPoolable] in the
-/// same project. This includes all the crates depended on by the project.
+/// In order to squeeze the layouts into one word there are some limitations.
 ///
 /// - Your type parameters must have size <= 0x0FFF bytes and
 ///   alignment of 1, 2, 4, 8, or 16. Alignments > 16 will be rejected.
@@ -243,17 +334,28 @@ macro_rules! add_param {
 /// share pools (via the `LocationId`), and that the **memory layout** of type parameters
 /// is compatible. As long as containers are properly emptied before pooling (which `reset()`
 /// guarantees), the system is memory safe even with discriminant collisions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Discriminant {
     container: LocationId,
-    elements: [ULayout; 3],
+    // three 16 bit slots, the first in the low bits; an empty slot is 0
+    elements: u64,
+}
+
+impl fmt::Debug for Discriminant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let elements = [0, 16, 32].map(|shift| ULayout((self.elements >> shift) as u16));
+        f.debug_struct("Discriminant")
+            .field("container", &self.container)
+            .field("elements", &elements)
+            .finish()
+    }
 }
 
 impl Hash for Discriminant {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        debug_assert!(mem::size_of::<Discriminant>() == 8);
-        let bits = unsafe { mem::transmute::<Discriminant, u64>(*self) };
-        state.write_u64(bits.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+        let elements = self.elements.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let elements = elements ^ (elements >> 32);
+        state.write_u64(ptr::from_ref(self.container.0).addr() as u64 ^ elements)
     }
 }
 
@@ -262,7 +364,7 @@ impl nohash::IsEnabled for Discriminant {}
 impl Discriminant {
     /// return a new empty discriminant
     pub const fn empty(id: LocationId) -> Discriminant {
-        Discriminant { container: id, elements: [ULayout::empty(); 3] }
+        Discriminant { container: id, elements: 0 }
     }
 
     /// build a discriminant for a type with no type variables (just a location
@@ -277,20 +379,8 @@ impl Discriminant {
     /// parameter or a const SIZE. This will return None if the
     /// discriminant is full, or the type parameter's size or
     /// alignment are too big.
-    pub const fn add_param<T>(mut self) -> Option<Self> {
-        let l = match ULayout::new_layout::<T>() {
-            None => return None,
-            Some(l) => l,
-        };
-        let mut i = 0;
-        while i < 3 {
-            if self.elements[i].is_empty() {
-                self.elements[i] = l;
-                return Some(self);
-            }
-            i += 1
-        }
-        None
+    pub const fn add_param<T>(self) -> Option<Self> {
+        self.add(ULayout::new_layout::<T>())
     }
 
     /// Add a const SIZE
@@ -298,18 +388,22 @@ impl Discriminant {
     /// Discriminant has 3 slots. Each slot can hold either a type
     /// parameter or a const SIZE. This will return None if the
     /// discriminant is full, or if the size is too large.
-    pub const fn add_size<const SIZE: usize>(mut self) -> Option<Self> {
-        let l = match ULayout::new_size(SIZE) {
+    pub const fn add_size<const SIZE: usize>(self) -> Option<Self> {
+        self.add(ULayout::new_size(SIZE))
+    }
+
+    const fn add(mut self, l: Option<ULayout>) -> Option<Self> {
+        let l = match l {
             None => return None,
             Some(l) => l,
         };
-        let mut i = 0;
-        while i < 3 {
-            if self.elements[i].is_empty() {
-                self.elements[i] = l;
+        let mut shift = 0;
+        while shift < 48 {
+            if (self.elements >> shift) as u16 == 0 {
+                self.elements |= (l.0 as u64) << shift;
                 return Some(self);
             }
-            i += 1
+            shift += 16
         }
         None
     }
@@ -357,14 +451,21 @@ impl Discriminant {
 
 struct Opaque {
     t: *mut (),
-    drop: Option<Box<dyn FnOnce(*mut ())>>,
+    drop: unsafe fn(*mut ()),
+}
+
+impl Opaque {
+    fn new<P>(pool: Box<P>) -> Self {
+        unsafe fn drop_box<P>(t: *mut ()) {
+            drop(unsafe { Box::from_raw(t as *mut P) })
+        }
+        Self { t: Box::into_raw(pool) as *mut (), drop: drop_box::<P> }
+    }
 }
 
 impl Drop for Opaque {
     fn drop(&mut self) {
-        if let Some(f) = self.drop.take() {
-            f(self.t)
-        }
+        unsafe { (self.drop)(self.t) }
     }
 }
 
@@ -448,8 +549,8 @@ pub unsafe trait IsoPoolable: Poolable {
     ///
     /// The reason why Discriminant is used instead of
     /// [`TypeId`](std::any::TypeId) (which would accomplish the same
-    /// goal) is twofold. First Discriminant is 1 word on a 64 bit
-    /// machine, and thus very fast to index, and second `TypeId` only
+    /// goal) is twofold. First Discriminant is 2 words whose hash is
+    /// one xor, and thus very fast to index, and second `TypeId` only
     /// supports types without references. However we often want to
     /// pool empty containers where the inner type is a reference,
     /// thus we cannot use `TypeId`.
@@ -457,7 +558,7 @@ pub unsafe trait IsoPoolable: Poolable {
     /// # Why Discriminant is an Option
     ///
     /// Discriminant is a compressed version of layout that squeezes 2
-    /// layouts a size and a container type into 8 bytes. As such
+    /// layouts and a size into 8 bytes, next to a container type. As such
     /// there are some layouts that are too big to fit in it, and the
     /// constructor will return None in those cases. For the purpose
     /// of pooling containers of small objects these tradeoffs seemed

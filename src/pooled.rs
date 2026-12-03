@@ -9,7 +9,7 @@
 //!
 //! You don't need to import anything from this module - the implementations are
 //! automatically available when you use the pooled types.
-use super::{location_id, Discriminant, IsoPoolable, Poolable};
+use super::{Discriminant, IsoPoolable, Poolable};
 use ahash::{AHashMap, AHashSet};
 #[cfg(feature = "indexmap")]
 use indexmap::{IndexMap, IndexSet};
