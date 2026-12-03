@@ -326,39 +326,6 @@ fn local_pool_vecdeque() {
     mk_local_pool_veclike!(VecDeque, Vec, push_back)
 }
 
-// XCR claude for claude: [test-gap/medium] `check_ptr` is given the handle, a
-// local of the test, so it compares that local's stack address and says
-// nothing about what the pool handed back. Natively the local keeps one slot
-// and the assertion cannot fail. Under Miri the address differs between
-// passes of the loop, so every `local_pool_*` test fails here and Miri never
-// reaches the unsafe code these tests cover. In `mk_local_pool_hashmap` and
-// `mk_local_pool_hashset` it is the only assertion about pooling: those
-// tests pass if the pool hands back a new map every time. Evidence:
-// `cargo +nightly miri test --lib -- local_pool` fails 11 of 11 at this
-// assertion after (loc-id-01), and the three I ran on 0.2.11 as published
-// (`local_pool_vec`, `local_pool_vecdeque`, `local_pool_hashmap`) fail the
-// same way; with the assertion off all 11 pass under Stacked Borrows and
-// Tree Borrows. Fix: remove `check_ptr`, and in the two local hash macros
-// assert the capacity is kept across drop and take, as
-// `mk_local_pool_veclike` does. The loops then take Miri about an hour per
-// aliasing model; fewer passes under `cfg(miri)` would make that run
-// routine. `normal_pool_*` use it too and were not run under Miri.
-// (check-ptr-01)
-// 2026-12-03 claude: Eric (2026-12-03): "please fix the test gap". check_ptr is
-// gone. mk_local_pool_hashmap and mk_local_pool_hashset now reserve, drop,
-// take, and assert the capacity is kept and the container is empty, as the vec
-// macro does; the third container of mk_local_pool_veclike, which only
-// check_ptr had touched, gets the same. local_pool_string took its oversized
-// strings from a global pool it never fed, so nothing tested the local pool's
-// size limit; it takes them from the local pool now. PASSES is 3 under Miri and
-// 100 otherwise. What catches a regression: with local::insert_raw_inner
-// changed to pool nothing, the 8 local hash tests passed before and all 11
-// local_pool_* tests fail now; with its max_capacity test removed all 11 passed
-// before and local_pool_string fails now. Under Miri the whole suite (26 unit
-// tests, tests/other_crate.rs, 12 doc tests) passes in under a minute for each
-// of Stacked Borrows and Tree Borrows; that is the first run of normal_pool_*,
-// tarc_pool and arc_pool there. Valgrind on the unit tests: 0 errors, the leak
-// summary unchanged, 247 s where it was 219 s.
 macro_rules! mk_local_pool_hashmap {
     ($hash:ident, $alt:ident) => {{
         let d0 = <$hash<i32, i32> as IsoPoolable>::DISCRIMINANT;
