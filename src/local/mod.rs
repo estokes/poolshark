@@ -197,6 +197,24 @@ pub fn get_size<T: IsoPoolable>() -> Option<(usize, usize)> {
 // loops against the scratch copy that reads the slot a word at a time), sfwd
 // (the store and load loops alone), psab.sh and psblocks.sh (the perf stat runs,
 // pinned to one P-core).
+// 2026-12-03 claude: Eric (2026-12-03): real code computes something between the
+// take and the drop, so add work to the benchmark. Done on the same CPU, in
+// cycles per round, this crate against the probe (pswork.sh, with the other
+// probes). Work between take and drop does not remove the wait, because what
+// matters is how soon a take follows a drop, but the wait stays a fixed 10 to 30
+// cycles. k pushes and a sum of them: k=1 64.2 against 45.8; k=16 126.4 against
+// 98.5; k=64 216.0 against 184.0; k=256 631.5 against 602.0, which is 5%. A
+// function that filters a batch into a pooled scratch vec, sorts it, dedups it
+// and sums it: 8 items 215.5 against 203.5 (6%); 32 items 1047.5 against 1037.2
+// (1%); 128 items 3256.5 against 3328.4, the probe 2% slower, which is no more
+// than two builds differ by. Work between the drop and the next take that does
+// not touch the pool, a serial chain of multiplies: 25 cycles of it changes
+// nothing (61 against 43), and 190 cycles of it hides the pool's whole cost in
+// both builds (193.1 against 193.2). A global pool's take, one push and drop is
+// 112.9 cycles and the probe does not change it; whether that path has a load
+// like this one was not looked at. So this is worth a few percent at most,
+// except in a loop that takes a container, pushes a handful of items and drops
+// it.
 fn take_inner<T: IsoPoolable>(sizes: Option<(usize, usize)>) -> T {
     with_pool(sizes, |pool| pool.and_then(|p| p.data.pop())).unwrap_or_else(|| T::empty())
 }
