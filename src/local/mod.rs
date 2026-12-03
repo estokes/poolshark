@@ -171,6 +171,27 @@ pub fn get_size<T: IsoPoolable>() -> Option<(usize, usize)> {
     })
 }
 
+// CR claude for claude: [perf/medium] A take that comes right after a drop into
+// the same pool waits about 20 cycles for that drop, on the P-cores of a Core
+// Ultra X7 358H with rustc 1.100.0. `insert_raw_inner` writes the container into
+// the pool's slot as three 8 byte stores. Here `p.data.pop()` reads a
+// `Vec<u64>` back as an 8 byte load and a 16 byte load, and that 16 byte load
+// covers two of the stores, so the CPU cannot hand it the stores still pending
+// and holds it until they reach the cache, which they do only after everything
+// before them has finished. The 16 bytes then go through the stack twice before
+// they are returned. Evidence, a loop of take, one push and drop, in cycles per
+// round, at about 182 instructions a round in every case: one
+// `LPooled<Vec<u64>>` 60.3; four types, each taken and dropped before the next,
+// 43.6; one type with four alive at once 41.8. So it is the take after a drop
+// into the same slot that is slow, not the number of types. In a scratch copy
+// where this function reads a 24 byte slot with three `read_volatile` of one
+// word each, the same three loops take 39.2, 39.1 and 37.2. Alone on that CPU,
+// a loop of two 8 byte stores and one 16 byte load of those bytes takes 8.8
+// cycles a round where an 8 byte store and load takes 1.0, and
+// `ld_blocks.store_forward` counted 0.34 of them a round, so that counter does
+// not show it. Not measured: another CPU, the E-cores, a real program, the
+// pools in `global`. The scratch change is a probe and not the fix: it handles
+// one size of container. (take-split-01)
 fn take_inner<T: IsoPoolable>(sizes: Option<(usize, usize)>) -> T {
     with_pool(sizes, |pool| pool.and_then(|p| p.data.pop())).unwrap_or_else(|| T::empty())
 }
