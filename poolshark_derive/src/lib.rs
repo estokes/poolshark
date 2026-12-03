@@ -137,6 +137,36 @@ fn allocate_id(path: &Path, key: String) -> u16 {
 /// may conflict, however in our use case (poolshark) we don't care about this
 /// case because separately compiled code will have separate thread local
 /// structures and thus poolshark will still work fine
+// CR claude for eric: [bug/high] `location_id!()` is unique within one crate and
+// not across the crates of a build, so two crates' pooled types can share a pool.
+// The ids are counted in `.poolshark_loc_ids` in the compiler's `--out-dir`, on
+// the assumption above that every crate of a build has the same one. Under cargo
+// 1.100 each crate has its own (`<target>/debug/build/<package>/<hash>/out`, and
+// there is no `deps` directory), so each crate counts from 1: poolshark's nine
+// impls in `pooled.rs` are 1 to 9 and immutable-chunkmap's two are 1 and 2. A
+// crate whose first `location_id!()` sits in `Discriminant::new_p3::<K, V, R>`
+// then has the discriminant of `HashMap<K, V, R>`, and `local::with_pool` casts
+// the one `Pool<HashMap<..>>` to a pool of the other type. Repro, a crate holding
+// only that impl for `struct Mine<K, V, R>(Vec<(K, V)>, PhantomData<R>)`, built
+// clean against poolshark 0.2.11: `Mine<u64, u64, RandomState>` and
+// `HashMap<u64, u64, RandomState>` print one discriminant (`LocationId(1)`,
+// `[ULayout(68), ULayout(68), ULayout(132)]`) at 24 and 48 bytes; after an
+// `LPooled<HashMap>` with one entry is dropped, `LPooled::<Mine>::take()` returns
+// a `Mine` of "len 3, capacity 94696013671712" and a push to it is a segfault.
+// Nothing under ~/proj collides today: only poolshark and immutable-chunkmap
+// allocate ids, and chunkmap's discriminants end in a size slot (0x8000 | SIZE),
+// which no type slot equals. The file brings two more things. An id depends on
+// what the out dir already holds: the same source gave `Mine` id 2 after an edit
+// had moved the impl, and id 1 from clean. And the key has no crate version, so
+// by the code two versions of one crate in a build get the same ids whether the
+// file is shared or not; I did not run that, nor a cargo that has the shared
+// `deps` directory, nor a build split across boxes. A fix that needs no file:
+// the id is the address of a static, `{ static L: u8 = 0; LocationId(&L) }`. A
+// static in the const of a generic impl is one static per source position and
+// the linker keeps them apart: a scratch crate prints one address for `A<u8>`
+// and `A<u64>` and others for `B<u8>` and for another crate's type, in debug and
+// under fat LTO. It widens `Discriminant` past the u64 that `nohash` takes and
+// changes the public `LocationId(pub u16)`. (loc-id-01)
 #[proc_macro]
 pub fn location_id(_input: TokenStream) -> TokenStream {
     let cfg = BuildEnv::get();
