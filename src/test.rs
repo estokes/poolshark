@@ -2,7 +2,7 @@ use super::global::{
     arc::{Arc, TArc},
     Pool, RawPool,
 };
-use crate::{local::LPooled, IsoPoolable};
+use crate::{local::LPooled, Discriminant, IsoPoolable, LocationId};
 use ahash::{AHashMap, AHashSet};
 use fxhash::{FxHashMap, FxHashSet};
 use indexmap::{IndexMap, IndexSet};
@@ -523,4 +523,18 @@ fn arc_pool() {
         drop(v1);
         drop(pool)
     }
+}
+
+#[test]
+fn a_zero_sized_parameter_takes_its_slot() {
+    let id = LocationId(1);
+    assert_ne!(Discriminant::new_p1::<()>(id), Discriminant::new(id));
+    assert_ne!(Discriminant::new_p2::<(), u64>(id), Discriminant::new_p2::<u64, ()>(id));
+    assert_ne!(
+        Discriminant::new_p2_size::<(), u64, 8>(id),
+        Discriminant::new_p2_size::<u64, (), 8>(id)
+    );
+    let full = Discriminant::new_p3::<(), (), ()>(id).unwrap();
+    assert!(full.add_param::<u8>().is_none());
+    assert!(full.add_size::<8>().is_none());
 }

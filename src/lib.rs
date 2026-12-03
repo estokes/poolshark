@@ -149,12 +149,13 @@ impl ULayout {
         if size > 0x0FFF {
             return None;
         }
+        // never 0, so that no parameter, whatever its size, looks like an empty slot
         let align = match align {
-            1 => 0x0,
-            2 => 0x1,
-            4 => 0x2,
-            8 => 0x3,
-            16 => 0x4,
+            1 => 0x1,
+            2 => 0x2,
+            4 => 0x3,
+            8 => 0x4,
+            16 => 0x5,
             _ => return None,
         };
         Some(Self(((size << 3) | align) as u16))
