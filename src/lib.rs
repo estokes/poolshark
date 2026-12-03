@@ -187,6 +187,13 @@ use std::{
 // identical copy of the old code as the control, 7 runs of 100M take, push and
 // drop: one type 14.44 ns before, 14.38 for the control and 14.39 now; four types
 // alive 8.44 before, 8.44 for the control and 7.79 now.
+// 2026-12-03 claude: Miri on this change, Stacked Borrows and Tree Borrows:
+// tests/other_crate.rs passes; the 11 local_pool_* tests and the two discriminant
+// tests pass with check_ptr's assertion off (they cannot run with it, see
+// (check-ptr-01)); immutable-chunkmap's pooled tests (contract, unwind, iter_ends,
+// balance, the deep drop tests; 17) pass built against it. Valgrind on the unit
+// tests and on other_crate: 0 errors, and the leak summary is the same as for
+// 0.2.11.
 #[macro_export]
 macro_rules! location_id {
     () => {{
