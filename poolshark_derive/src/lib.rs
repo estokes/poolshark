@@ -167,6 +167,21 @@ fn allocate_id(path: &Path, key: String) -> u16 {
 // and `A<u64>` and others for `B<u8>` and for another crate's type, in debug and
 // under fat LTO. It widens `Discriminant` past the u64 that `nohash` takes and
 // changes the public `LocationId(pub u16)`. (loc-id-01)
+// 2026-12-02 claude: Eric (2026-12-02): "Your proposed poolshark fix is going to
+// kill performance." Measured: one binary linking copies of this crate, a loop of
+// take, one push and drop of an `LPooled<Vec<u64>>` (the shape of
+// `vec/local_pooled/1` in benches/pooling.rs), 100M iterations, 5 runs each on
+// one P-core with nothing else running. Per take and drop: as it is, 181.05
+// instructions and 14.5 ns, and a second identical copy 14.4 ns; the address as
+// the id and so part of the key, 197.07 instructions and 14.65 ns; the key left
+// as it is, with the address kept in the table entry of the pool and compared on
+// every lookup, 186.06 instructions and 14.3 to 14.7 ns. With four pooled types
+// alive at once: 155.77 instructions and 8.47 ns as it is, 166.27 and 8.41 with
+// the address in the key, 160.77 and 8.67 to 8.86 with the compare. So the
+// address in the key is 7 to 9% more instructions and under 2% of the time here,
+// and the compare is 3% more instructions and between 2% less and 5% more time,
+// which is as finely as this benchmark ranks them. Not measured: a real program,
+// or a table that holds many pools.
 #[proc_macro]
 pub fn location_id(_input: TokenStream) -> TokenStream {
     let cfg = BuildEnv::get();
