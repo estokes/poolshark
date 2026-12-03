@@ -174,6 +174,19 @@ use std::{
 // `[ULayout(68), ULayout(68), ULayout(132)]`.
 // `a_location_is_one_id_whatever_the_parameters` in src/test.rs covers one id per
 // invocation and one for every instantiation.
+// 2026-12-02 claude: Eric asked (2026-12-02) whether `cargo bench` still has
+// pooling faster than malloc and free. benches/pooling.rs, the `standard` and
+// `local_pooled` cases of all three groups, 1 s warm up and 2 s measurement on one
+// P-core with the box quiet, the published code and this change built separately:
+// local pooling beats the standard allocation at all 36 sizes in both builds, with
+// this change by 1.24x (string/5) at the least and 6.2x (hashmap/60) at the most.
+// Pooled against pooled the two builds are within 3% at most sizes: this change
+// reads 1 to 3% slower in the hashmap and string groups at the larger sizes and the
+// same or faster in vec (vec/1: 6.99 ns before, 6.74 now), and single runs of
+// either build spiked to twice their usual time. Inside one binary, with an
+// identical copy of the old code as the control, 7 runs of 100M take, push and
+// drop: one type 14.44 ns before, 14.38 for the control and 14.39 now; four types
+// alive 8.44 before, 8.44 for the control and 7.79 now.
 #[macro_export]
 macro_rules! location_id {
     () => {{
