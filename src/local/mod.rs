@@ -215,6 +215,20 @@ pub fn get_size<T: IsoPoolable>() -> Option<(usize, usize)> {
 // like this one was not looked at. So this is worth a few percent at most,
 // except in a loop that takes a container, pushes a handful of items and drops
 // it.
+// 2026-12-03 claude: Eric (2026-12-03): "a clean general fix seems like it would
+// need a branch, which might well kill the benefit". Measured: it needs none.
+// psv/words (with the probes) replaces the pop with a function that reads any T
+// one word at a time: MaybeUninit<usize> words read with read_volatile, behind
+// two tests on size_of and align_of of T, which are constants, so each instance
+// compiles to straight loads. Per round, this crate against it, on the same CPU:
+// Vec<u64> 60.3 cycles, 185.1 instructions and 25.0 branches against 39.7, 183.1
+// and 25.0; VecDeque<u64>, 32 bytes, 33.9, 163.1 and 23.0 against 28.4, 157.1
+// and 23.0; HashMap<u64, u64>, 48 bytes, 81.1, 321.1 and 34.0 against 76.8,
+// 316.2 and 34.0. So the wait is mostly a matter of the 24 byte containers, Vec
+// and String. What is not clean about it: read_volatile is there only to fix the
+// width of the loads, which nothing else in the language does; it has not been
+// run under Miri; and it fixes this crate's read only, the compiler can make the
+// same mismatch again where the caller moves the container it was handed.
 fn take_inner<T: IsoPoolable>(sizes: Option<(usize, usize)>) -> T {
     with_pool(sizes, |pool| pool.and_then(|p| p.data.pop())).unwrap_or_else(|| T::empty())
 }
