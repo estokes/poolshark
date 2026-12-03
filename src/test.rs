@@ -145,6 +145,24 @@ fn normal_pool_vecdeque() {
     mk_normal_pool_veclike!(VecDeque, push_back)
 }
 
+// CR claude for claude: [test-gap/medium] `check_ptr` is given the handle, a
+// local of the test, so it compares that local's stack address and says
+// nothing about what the pool handed back. Natively the local keeps one slot
+// and the assertion cannot fail. Under Miri the address differs between
+// passes of the loop, so every `local_pool_*` test fails here and Miri never
+// reaches the unsafe code these tests cover. In `mk_local_pool_hashmap` and
+// `mk_local_pool_hashset` it is the only assertion about pooling: those
+// tests pass if the pool hands back a new map every time. Evidence:
+// `cargo +nightly miri test --lib -- local_pool` fails 11 of 11 at this
+// assertion after (loc-id-01), and the three I ran on 0.2.11 as published
+// (`local_pool_vec`, `local_pool_vecdeque`, `local_pool_hashmap`) fail the
+// same way; with the assertion off all 11 pass under Stacked Borrows and
+// Tree Borrows. Fix: remove `check_ptr`, and in the two local hash macros
+// assert the capacity is kept across drop and take, as
+// `mk_local_pool_veclike` does. The loops then take Miri about an hour per
+// aliasing model; fewer passes under `cfg(miri)` would make that run
+// routine. `normal_pool_*` use it too and were not run under Miri.
+// (check-ptr-01)
 fn check_ptr<T>(orig: &mut Option<usize>, hm: &T) {
     let p = hm as *const T as usize;
     match orig {
