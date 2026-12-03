@@ -66,7 +66,7 @@ use std::{
     collections::HashMap,
     fmt::Display,
     hash::Hash,
-    mem::ManuallyDrop,
+    mem::{ManuallyDrop, MaybeUninit},
     ops::{Deref, DerefMut},
     ptr,
     sync::{LazyLock, Mutex},
@@ -81,6 +81,35 @@ struct Pool<T: IsoPoolable> {
 impl<T: IsoPoolable> Pool<T> {
     fn new(max: usize, max_capacity: usize) -> Self {
         Self { max, max_capacity, data: Vec::with_capacity(max) }
+    }
+
+    // A T made of whole words is read out of its slot one word at a time. A
+    // pop often follows the push of the T it returns, and a load is served
+    // from a store that has not reached the cache yet only when that one
+    // store covers it, as a store of a word or more covers a load of one
+    // word. read_volatile keeps the compiler from merging the words into
+    // wider loads.
+    fn pop(&mut self) -> Option<T> {
+        type Word = MaybeUninit<usize>;
+        let len = self.data.len().checked_sub(1)?;
+        let mut t = MaybeUninit::<T>::uninit();
+        // SAFETY: the slot at len holds a T, which data gives up before it is
+        // read
+        unsafe {
+            self.data.set_len(len);
+            let (src, dst) = (self.data.as_ptr().add(len), t.as_mut_ptr());
+            if size_of::<T>() % size_of::<Word>() != 0
+                || align_of::<T>() % align_of::<Word>() != 0
+            {
+                ptr::copy_nonoverlapping(src, dst, 1)
+            } else {
+                let (src, dst) = (src.cast::<Word>(), dst.cast::<Word>());
+                for i in 0..size_of::<T>() / size_of::<Word>() {
+                    dst.add(i).write(src.add(i).read_volatile())
+                }
+            }
+            Some(t.assume_init())
+        }
     }
 }
 
@@ -171,7 +200,7 @@ pub fn get_size<T: IsoPoolable>() -> Option<(usize, usize)> {
     })
 }
 
-// CR claude for claude: [perf/medium] A take that comes right after a drop into
+// XCR claude for claude: [perf/medium] A take that comes right after a drop into
 // the same pool waits about 20 cycles for that drop, on the P-cores of a Core
 // Ultra X7 358H with rustc 1.100.0. `insert_raw_inner` writes the container into
 // the pool's slot as three 8 byte stores. Here `p.data.pop()` reads a
@@ -229,8 +258,51 @@ pub fn get_size<T: IsoPoolable>() -> Option<(usize, usize)> {
 // width of the loads, which nothing else in the language does; it has not been
 // run under Miri; and it fixes this crate's read only, the compiler can make the
 // same mismatch again where the caller moves the container it was handed.
+// 2026-12-03 claude: Eric ruled (2026-12-03): if Zen 5 behaves as the Intel CPU
+// does the fix is worth doing; and, with the read done, commit it and stop
+// there. Done: `Pool::pop` reads the slot one word at a time, and copies a T
+// that is not made of words whole; the push is as it was. Cycles per round,
+// before against after, where the take is a call (the tables are
+// washu-final.txt, ryouko-final.txt and katana-final.txt with the probes,
+// psbefore against psfinal). Take, one push and drop of a Vec, a String, a
+// VecDeque and a HashMap: Core Ultra X7 358H 73.9 against 39.6, 71.4 against
+// 39.7, 34.8 against 27.6, 81.6 against 76.9; Ryzen 9 9950X3D2, a Zen 5, 73.1
+// against 52.2, 82.0 against 50.5, 37.5 against 26.7, 82.9 against 81.7; Apple
+// M2 31.9 against 26.7, 31.8 against 24.1, 22.6 against 19.8, 50.9 against 50.7.
+// Sixteen pushes and a sum: 136.7 against 98.0, 129.6 against 107.4, 75.3
+// against 62.7. The function that filters 8 items into a scratch vec, sorts,
+// dedups and sums: 216.0 against 201.8, 216.6 against 173.8, 173.2 against
+// 172.2. No row of the three tables is slower. In this crate's own bench (cargo
+// bench --bench pooling -- local_pooled) the take is inlined and never waited,
+// so there is nothing to gain; it is level but for two cases on the Intel CPU,
+// string/local_pooled/1 at 7.1 ns against 7.7 to 10 and string/local_pooled/5 at
+// 11.3 against 11.7 to 16.7, which differ from run to run. Cause not found: the
+// closure of the bench keeps its loop counter in another stack slot, and no
+// blocked load is counted. Not done, by the ruling: the write. Seven variants of
+// it were measured. Dropping the container in place and reading it by words too
+// (inplace-tree and psv/inplace with the probes, which pass the tests, Miri and
+// their own mutation checks) takes the HashMap round on Zen 5 from 82 cycles to
+// 57 and has neither slow string case, but costs the M2 about 25 cycles in a
+// short function that fills, sorts and drops a scratch vec (katana-batch.txt),
+// cause not found; what the variants gain or lose beyond that turns on how the
+// compiler lays out the caller, which is where Eric stopped it. Not measured: a
+// caller that moves the whole container right after the take, which now loads it
+// after stores of one word each.
+// 2026-12-03 claude: What catches a regression. Correctness: with the first word
+// not read the local pool tests crash, with the last not read seven of them
+// fail; a_container_with_padding_comes_back_from_the_local_pool and
+// a_container_smaller_than_a_word_comes_back_from_the_local_pool fail when a T
+// that is not made of words is not copied;
+// a_container_of_a_word_aligned_to_less_comes_back_from_the_local_pool is
+// undefined behaviour under Miri when the test on align_of is taken out, and
+// only Miri can fail it. The suite is clean under Miri with Tree Borrows, with
+// Stacked Borrows and with -Zmiri-symbolic-alignment-check, and under valgrind
+// (29 passed, no errors, nothing definitely lost). Speed: no test catches it.
+// psmulti.sh with psbefore and psfinal (with the probes) shows the Vec round at
+// 73 cycles against 40 on the Intel CPU, and goes back to 73 if `Pool::pop`
+// reads the slot as `Vec::pop` does.
 fn take_inner<T: IsoPoolable>(sizes: Option<(usize, usize)>) -> T {
-    with_pool(sizes, |pool| pool.and_then(|p| p.data.pop())).unwrap_or_else(|| T::empty())
+    with_pool(sizes, |pool| pool.and_then(Pool::pop)).unwrap_or_else(|| T::empty())
 }
 
 /// Take a T from the pool.

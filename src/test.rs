@@ -2,7 +2,7 @@ use super::global::{
     arc::{Arc, TArc},
     Pool, RawPool,
 };
-use crate::{local::LPooled, Discriminant, IsoPoolable, LocationId};
+use crate::{local::LPooled, Discriminant, IsoPoolable, LocationId, Poolable};
 use ahash::{AHashMap, AHashSet};
 use fxhash::{FxHashMap, FxHashSet};
 use indexmap::{IndexMap, IndexSet};
@@ -477,6 +477,89 @@ fn local_pool_ahashset() {
 #[test]
 fn local_pool_indexset() {
     mk_local_pool_hashset!(IndexSet, FxHashSet)
+}
+
+#[test]
+fn a_container_with_padding_comes_back_from_the_local_pool() {
+    struct Padded {
+        items: Vec<u64>,
+        flag: u8,
+    }
+    impl Poolable for Padded {
+        fn empty() -> Self {
+            Padded { items: Vec::new(), flag: 0 }
+        }
+
+        fn reset(&mut self) {
+            self.items.clear();
+            self.flag = 0
+        }
+
+        fn capacity(&self) -> usize {
+            self.items.capacity()
+        }
+    }
+    unsafe impl IsoPoolable for Padded {
+        const DISCRIMINANT: Option<Discriminant> = Discriminant::new(location_id!());
+    }
+    assert!(size_of::<Padded>() > size_of::<Vec<u64>>() + size_of::<u8>());
+    let mut p = LPooled::<Padded>::take();
+    p.items.reserve(100);
+    let cap = p.items.capacity();
+    for i in 0..PASSES {
+        p.items.push(i as u64);
+        p.flag = 1;
+        drop(p);
+        p = LPooled::take();
+        assert_eq!((p.items.len(), p.items.capacity(), p.flag), (0, cap, 0));
+    }
+}
+
+macro_rules! mk_local_pool_narrow {
+    ($field:ty) => {{
+        struct Narrow {
+            len: $field,
+            resets: $field,
+        }
+        impl Poolable for Narrow {
+            fn empty() -> Self {
+                Narrow { len: 0, resets: 0 }
+            }
+
+            fn reset(&mut self) {
+                self.len = 0;
+                self.resets += 1
+            }
+
+            fn capacity(&self) -> usize {
+                1
+            }
+        }
+        unsafe impl IsoPoolable for Narrow {
+            const DISCRIMINANT: Option<Discriminant> = Discriminant::new(location_id!());
+        }
+        assert!(align_of::<Narrow>() < align_of::<usize>());
+        let mut s = LPooled::<Narrow>::take();
+        for i in 0..PASSES as $field {
+            assert_eq!((s.len, s.resets), (0, i));
+            s.len = 7;
+            drop(s);
+            s = LPooled::take();
+        }
+        size_of::<Narrow>()
+    }};
+}
+
+#[test]
+fn a_container_smaller_than_a_word_comes_back_from_the_local_pool() {
+    assert!(mk_local_pool_narrow!(u16) < size_of::<usize>())
+}
+
+// only Miri can fail this one: where it is supported, a word read from an
+// address that is not aligned to a word returns the right bytes
+#[test]
+fn a_container_of_a_word_aligned_to_less_comes_back_from_the_local_pool() {
+    assert_eq!(mk_local_pool_narrow!(u32), size_of::<usize>())
 }
 
 #[test]
