@@ -192,6 +192,11 @@ pub fn get_size<T: IsoPoolable>() -> Option<(usize, usize)> {
 // not show it. Not measured: another CPU, the E-cores, a real program, the
 // pools in `global`. The scratch change is a probe and not the fix: it handles
 // one size of container. (take-split-01)
+// 2026-12-03 claude: The probes are kept in ~/ptmp/poolshark-take-split:
+// psbench2 (the loops, against this crate), psbench3 with psv/scalar (the same
+// loops against the scratch copy that reads the slot a word at a time), sfwd
+// (the store and load loops alone), psab.sh and psblocks.sh (the perf stat runs,
+// pinned to one P-core).
 fn take_inner<T: IsoPoolable>(sizes: Option<(usize, usize)>) -> T {
     with_pool(sizes, |pool| pool.and_then(|p| p.data.pop())).unwrap_or_else(|| T::empty())
 }
