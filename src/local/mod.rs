@@ -204,6 +204,11 @@ fn take_inner<T: IsoPoolable>(sizes: Option<(usize, usize)>) -> T {
     with_pool(sizes, |pool| pool.and_then(Pool::pop)).unwrap_or_else(|| T::empty())
 }
 
+/// Take a T from the pool if one is available, returning `None` if the pool is empty.
+pub fn try_take<T: IsoPoolable>() -> Option<T> {
+    with_pool(None, |pool| pool.and_then(Pool::pop))
+}
+
 /// Take a T from the pool.
 ///
 /// If there is no pool for T or there are no Ts pooled then create a new empty T.
